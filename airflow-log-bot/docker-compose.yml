@@ -1,0 +1,18 @@
+version: "3.9"
+
+services:
+  airflow-log-bot:
+    build: .
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    volumes:
+      # Mount Airflow's log directory read-only.
+      # On the host, LOG_DIR in .env must point to this same path.
+      # Example: LOG_DIR=/airflow/logs (the path INSIDE the container)
+      - "${HOST_LOG_DIR:-/airflow/logs}:/airflow/logs:ro"
+    environment:
+      # Override LOG_DIR to the container path; HOST_LOG_DIR points to the host path above
+      - LOG_DIR=/airflow/logs
+    restart: unless-stopped

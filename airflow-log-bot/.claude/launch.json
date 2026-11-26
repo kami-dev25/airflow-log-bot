@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "airflow-log-bot",
+      "runtimeExecutable": "/Users/kamilhuseynov/Desktop/airflow-log-bot/.venv/bin/streamlit",
+      "runtimeArgs": ["run", "app.py", "--server.headless", "true"],
+      "port": 8501
+    }
+  ]
+}
