@@ -34,7 +34,14 @@ from difflib import get_close_matches
 from typing import Callable
 
 import airflow_client as ac
-from analysis import analyse_task_log
+from analysis import (
+    analyse_task_log,
+    classify_special,
+    extract_last_traceback_frame,
+    extract_context_lines,
+    normalize_error,
+    CHECKS_TABLE,
+)
 from config import TIMEZONE, TIMEZONE_NAME
 
 # ---------------------------------------------------------------------------
@@ -52,6 +59,7 @@ I can answer these questions.  Type `/` to open the command menu.
 - `/running` — which DAG runs are active right now?
 - `/most-failing` — which DAG has the most failures?
 - `/hour [N]` — failures in the last N hours
+- `/why-today` — group today's failures by probable cause
 
 **Selected DAG** (pick one from the DAG panel first, or name it)
 - `/failed [today|24h|week]` — has this DAG failed?
@@ -61,6 +69,7 @@ I can answer these questions.  Type `/` to open the command menu.
 - `/dag-report [today|24h|week]` — full report for this DAG
 - `/tasks` — which tasks failed in the latest run?
 - `/error` — what was the error?
+- `/why` — detailed explanation of why it failed
 - `/slow-tasks` — task duration table
 
 You can also ask in plain English — partial DAG names are matched automatically.
@@ -770,6 +779,316 @@ def _intent_error(question: str, selected_dag: str | None) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# /why helpers
+# ---------------------------------------------------------------------------
+
+_DISCLAIMER = (
+    "\n\n---\n"
+    "*This is a probable cause based on the log, not a verified diagnosis.*"
+)
+
+
+def _fmt_ts(iso: str | None) -> str:
+    """Format an ISO-8601 timestamp for display, or return '—'."""
+    if not iso:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(TIMEZONE)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return iso
+
+
+def _build_error_history(
+    dag_id: str,
+    task_id: str,
+    normalized_error: str,
+) -> list[str]:
+    """
+    Look back 7 days and count how often the same normalized error occurred
+    for this task.  Returns formatted lines (may be empty list if no data).
+
+    WHY N API calls: each failed run requires a separate task-instance fetch
+    plus a log fetch, but over 7 days the number of failed runs is small on
+    a healthy system.
+    """
+    end_dt = _now_local()
+    start_dt = end_dt - timedelta(days=7)
+    try:
+        runs = ac.get_dag_runs_in_range(dag_id, start_dt, end_dt)
+    except RuntimeError:
+        return []
+
+    same_dates: list[str] = []
+    last_success: str | None = None
+
+    for run in runs:
+        state = run.get("state", "")
+        if state == "success":
+            d = run.get("start_date") or run.get("end_date") or ""
+            if d and (not last_success or d > last_success):
+                last_success = d
+            continue
+        if state != "failed":
+            continue
+        try:
+            failed_tasks = ac.get_failed_tasks(dag_id, run["run_id"])
+            for ft in failed_tasks:
+                if ft["task_id"] != task_id:
+                    continue
+                log = ac.get_task_log(dag_id, run["run_id"], ft["task_id"], ft["try_number"])
+                res = analyse_task_log(log)
+                if res["error_text"] and normalize_error(_redact(res["error_text"])) == normalized_error:
+                    same_dates.append(run.get("start_date") or "")
+        except RuntimeError:
+            pass
+
+    if not same_dates and not last_success:
+        return []
+
+    lines: list[str] = ["**Error history (last 7 days):**"]
+    if same_dates:
+        lines.append(f"- Same error seen **{len(same_dates)}** time(s) for task `{task_id}`")
+        first = min(d for d in same_dates if d)
+        if first:
+            lines.append(f"- First seen: `{_fmt_ts(first)}`")
+    if last_success:
+        lines.append(f"- Last successful DAG run: `{_fmt_ts(last_success)}`")
+    lines.append("")
+    return lines
+
+
+def _build_task_why(
+    dag_id: str,
+    run_id: str,
+    task: dict,
+    all_tasks: list[dict],
+) -> list[str]:
+    """
+    Build the Why section for one task.  Returns a list of markdown lines.
+    `all_tasks` is used to name the upstream root when state=upstream_failed.
+    """
+    task_id = task["task_id"]
+    state = task.get("state", "failed")
+
+    # Detailed task instance (operator, max_tries)
+    detail = None
+    try:
+        detail = ac.get_task_instance_detail(dag_id, run_id, task_id)
+    except RuntimeError:
+        pass
+    operator = (detail or {}).get("operator") or "unknown"
+    max_tries = (detail or {}).get("max_tries", 0)
+    try_num = task.get("try_number", 1)
+    dur = _fmt_duration(task.get("duration")) if task.get("duration") else "—"
+    start = _fmt_ts(task.get("start_date"))
+
+    lines: list[str] = [
+        f"#### Task `{task_id}`",
+        "| Field | Value |",
+        "|-------|-------|",
+        f"| Operator | `{operator}` |",
+        f"| Try | {try_num} of {max_tries + 1} |",
+        f"| Started | {start} |",
+        f"| Duration | {dur} |",
+        f"| State | ❌ {state} |",
+        "",
+    ]
+
+    # upstream_failed: special case — no log to fetch
+    if state == "upstream_failed":
+        root_failed = [t["task_id"] for t in all_tasks if t.get("state") == "failed"]
+        special_expl = (
+            "This task was not executed because a task it depends on failed. "
+            "Find the root failed task and fix it."
+        )
+        if root_failed:
+            roots = ", ".join(f"`{r}`" for r in root_failed)
+            special_expl = (
+                f"This task was not executed because an upstream task failed. "
+                f"Root failed task(s): {roots}. Fix the root failure first."
+            )
+        lines += [
+            "**Probable cause:** `upstream_failed` _(special ending)_",
+            f"> {special_expl}",
+            "",
+            "**What to check:**",
+        ]
+        for c in CHECKS_TABLE.get("upstream_failed", []):
+            lines.append(f"- {c}")
+        lines.append("")
+        return lines
+
+    # Fetch and analyse the log
+    log = ac.get_task_log(dag_id, run_id, task_id, try_num)
+    result = analyse_task_log(log)
+    error_text_raw = result["error_text"]
+    error_text = _redact(error_text_raw) if error_text_raw else ""
+
+    # 1. Error line
+    if not log:
+        lines.append("**Log:** _(log file not found — Airflow may not have written it yet)_\n")
+    elif not error_text:
+        lines.append("**Error:** _(no error text found in log — the task may have been killed externally)_\n")
+    else:
+        lines.append(f"**Error:** `{error_text[:300]}`\n")
+
+    # 2. Last traceback frame
+    frame = result.get("last_frame")
+    if frame and frame.get("file"):
+        loc = f"`{frame['file']}`"
+        if frame.get("lineno"):
+            loc += f" line {frame['lineno']}"
+        if frame.get("func"):
+            loc += f" in `{frame['func']}`"
+        lines.append(f"**Last traceback frame:** {loc}\n")
+
+    # 3. Context lines (redacted, up to 15)
+    context = result.get("context_lines", [])
+    if context:
+        lines.append("**Context (lines before error):**")
+        lines.append("```")
+        for cl in context[-15:]:
+            lines.append(_redact(cl)[:200])
+        lines.append("```\n")
+
+    # 4. Probable cause (special ending takes priority)
+    special = classify_special(error_text, state) if error_text else result.get("special")
+    if special:
+        s_type, s_expl = special
+        lines.append(f"**Probable cause:** `{s_type}` _(special ending)_")
+        lines.append(f"> {s_expl}\n")
+        checks = CHECKS_TABLE.get(s_type, CHECKS_TABLE["unknown"])
+    else:
+        category = result["category"]
+        meaning = result["meaning"]
+        rule_label = "matched rule" if category != "unknown" else "unknown error"
+        lines.append(f"**Probable cause:** `{category}` _({rule_label}: {category})_")
+        lines.append(f"> {meaning}\n")
+        checks = result.get("checks", CHECKS_TABLE.get(category, CHECKS_TABLE["unknown"]))
+
+    # 5. What to check
+    lines.append("**What to check:**")
+    for c in checks:
+        lines.append(f"- {c}")
+    lines.append("")
+
+    # 6. History
+    if error_text_raw:
+        norm = normalize_error(_redact(error_text_raw))
+        history = _build_error_history(dag_id, task_id, norm)
+        lines.extend(history)
+
+    return lines
+
+
+def _intent_why(question: str, selected_dag: str | None) -> str:
+    """DAG-specific — explain in detail why the latest run failed."""
+    dag_id, note = _resolve_dag(question, selected_dag)
+    if not dag_id:
+        return (
+            "⚠️ I couldn't identify which DAG you mean.\n\n"
+            "Select one from the DAG panel, or ask: `why did <dag_name> fail?`"
+        )
+    scope = _scope_dag(dag_id, "latest run")
+    info = ac.get_dag_status(dag_id)
+    prefix = note or ""
+    if not info:
+        return f"{scope}\n\n{prefix}DAG `{dag_id}` has no runs."
+
+    if info["state"] not in ("failed", "upstream_failed"):
+        return (
+            f"{scope}\n\n"
+            f"{prefix}✅ The latest run of `{dag_id}` did not fail "
+            f"(state: **{info['state'].upper()}**).\n"
+            f"Run: `{info['run_id']}`"
+        )
+
+    all_tasks = ac.get_all_task_instances(dag_id, info["run_id"])
+    failed_tasks = [t for t in all_tasks if t.get("state") == "failed"]
+    upstream_tasks = [t for t in all_tasks if t.get("state") == "upstream_failed"]
+
+    if not failed_tasks and not upstream_tasks:
+        return (
+            f"{scope}\n\n"
+            f"{prefix}Run `{info['run_id']}` has state `{info['state']}` "
+            "but no failed task instances were found."
+        )
+
+    lines = [
+        scope, "",
+        f"{prefix}### ❌ Why did `{dag_id}` fail?",
+        f"**Run:** `{info['run_id']}`\n",
+    ]
+
+    for t in failed_tasks:
+        lines.extend(_build_task_why(dag_id, info["run_id"], t, all_tasks))
+
+    if upstream_tasks:
+        lines.append("#### Skipped by upstream failure")
+        for t in upstream_tasks:
+            lines.append(f"- `{t['task_id']}` — not executed (upstream_failed)")
+        lines.append("")
+
+    lines.append(_DISCLAIMER)
+    return "\n".join(lines)
+
+
+def _intent_why_today(question: str, _selected_dag: str | None) -> str:
+    """General — group today's failures across all DAGs by probable cause."""
+    start_dt, end_dt, label = _parse_time_window(question)
+    scope = _scope_all(label)
+
+    try:
+        failed_runs = ac.get_failed_runs(hours=24)
+    except RuntimeError as e:
+        return f"{scope}\n\n⚠️ Could not fetch failed runs: {e}"
+
+    if not failed_runs:
+        return f"{scope}\n\n✅ No failures found today across all DAGs."
+
+    # For each failed run collect (dag_id, task_id, error_text, category/special)
+    groups: dict[str, list[tuple[str, str, str]]] = {}  # category → [(dag_id, task_id, error)]
+
+    for run in failed_runs:
+        dag_id = run["dag_id"]
+        run_id = run["run_id"]
+        try:
+            tasks = ac.get_failed_tasks(dag_id, run_id)
+        except RuntimeError:
+            tasks = []
+
+        if not tasks:
+            groups.setdefault("unknown", []).append((dag_id, "(dag-level)", "DAG failed with no task errors"))
+            continue
+
+        for t in tasks:
+            try:
+                log = ac.get_task_log(dag_id, run_id, t["task_id"], t["try_number"])
+                result = analyse_task_log(log)
+            except RuntimeError:
+                groups.setdefault("unknown", []).append((dag_id, t["task_id"], "could not read log"))
+                continue
+
+            error_text = _redact(result["error_text"]) if result["error_text"] else ""
+            special = classify_special(error_text, t.get("state", ""))
+            key = special[0] if special else result["category"]
+            groups.setdefault(key, []).append((dag_id, t["task_id"], error_text[:120] or "(no error text)"))
+
+    lines = [scope, "", f"### ❌ Today's failure causes ({sum(len(v) for v in groups.values())} failed task(s))\n"]
+
+    for category, entries in sorted(groups.items()):
+        lines.append(f"**{category}** ({len(entries)} failure(s))")
+        lines.append("| DAG | Task | Error snippet |")
+        lines.append("|-----|------|---------------|")
+        for dag_id, task_id, error in entries:
+            lines.append(f"| `{dag_id}` | `{task_id}` | {error} |")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
 def _intent_slowest_tasks(question: str, selected_dag: str | None) -> str:
     dag_id, note = _resolve_dag(question, selected_dag)
     if not dag_id:
@@ -887,7 +1206,10 @@ REGISTRY: list[Intent] = [
         name="failed_dags",
         scope="general",
         pattern=re.compile(
-            r"which dag.{0,30}fail|failed dag|dag.{0,10}fail|what.{0,10}fail", re.I
+            # \bdags?\b (not dag.*) so "my_dag fail" (underscore is a word char)
+            # doesn't fire this general intent while "DAGs failed" still matches.
+            r"which \bdags?\b.{0,30}fail|\bfailed dag\b|\bdags?\b.{0,10}fail|\bwhat\b.{0,10}fail",
+            re.I
         ),
         handler=_intent_failed_dags,
         slash="/today",
@@ -895,6 +1217,17 @@ REGISTRY: list[Intent] = [
         description="Failures today (all DAGs)",
         slash_question="Which DAGs failed today?",
         examples=["Which DAGs failed today?", "What failed in the last 3 hours?"],
+    ),
+    Intent(
+        name="why_today",
+        scope="general",
+        pattern=re.compile(r"\bwhy.{0,20}today\b|\bcause.{0,20}today\b|\bfailure cause", re.I),
+        handler=_intent_why_today,
+        slash="/why-today",
+        args_hint="",
+        description="Group today's failures across all DAGs by probable cause",
+        slash_question="Why did DAGs fail today?",
+        examples=["Why did DAGs fail today?", "Group today's failures by cause"],
     ),
     # ── DAG-SPECIFIC ─────────────────────────────────────────────────────────
     Intent(
@@ -908,9 +1241,20 @@ REGISTRY: list[Intent] = [
         slash_question="Give me a report for {dag} today",
         examples=["Report for this DAG today", "This DAG's report for this week"],
     ),
-    # last_failure and failure_count MUST precede dag_yes_no: "when did X fail"
-    # and "how many times did X fail" both contain "did...fail" which dag_yes_no
-    # would swallow if it came first (same ordering rule as the original _INTENTS).
+    # why_dag, last_failure, and failure_count MUST all precede dag_yes_no.
+    # "Why did X fail?", "When did X fail?", and "How many times did X fail?"
+    # all contain "did...fail" which dag_yes_no would swallow if it came first.
+    Intent(
+        name="why_dag",
+        scope="dag",
+        pattern=re.compile(r"\bwhy\b.*fail|\breason\b.*fail|\broot cause\b|\bexplain.*fail", re.I),
+        handler=_intent_why,
+        slash="/why",
+        args_hint="",
+        description="Detailed explanation of why the latest run failed",
+        slash_question="Why did {dag} fail?",
+        examples=["Why did this DAG fail?", "Explain why this DAG failed", "Root cause of failure"],
+    ),
     Intent(
         name="last_failure",
         scope="dag",
@@ -969,13 +1313,13 @@ REGISTRY: list[Intent] = [
     Intent(
         name="error_detail",
         scope="dag",
-        pattern=re.compile(r"\berror\b|\bwhy.{0,10}fail|\bwhat.{0,10}wrong\b|\bexception\b|\blog\b", re.I),
+        pattern=re.compile(r"\berror\b|\bwhat.{0,10}wrong\b|\bexception\b|\blog\b", re.I),
         handler=_intent_error,
         slash="/error",
         args_hint="",
         description="Error details from the latest failure",
         slash_question="What was the error in {dag}?",
-        examples=["What was the error in this DAG?", "Why did this DAG fail?"],
+        examples=["What was the error in this DAG?", "Exception in this DAG"],
     ),
     Intent(
         name="slow_tasks",

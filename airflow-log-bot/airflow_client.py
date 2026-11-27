@@ -350,6 +350,28 @@ def get_dag_runs_in_range(
     return out
 
 
+def get_task_instance_detail(dag_id: str, run_id: str, task_id: str) -> dict | None:
+    """
+    Return full detail for one task instance including operator type and max_tries.
+
+    Used by /why to show operator + try N of M in the explanation header.
+    Returns None if the task instance is not found.
+    """
+    data = _get(f"/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}")
+    if not data or "task_id" not in data:
+        return None
+    return {
+        "task_id": data.get("task_id", task_id),
+        "operator": data.get("operator", ""),
+        "try_number": data.get("try_number", 1),
+        "max_tries": data.get("max_tries", 0),
+        "start_date": data.get("start_date"),
+        "end_date": data.get("end_date"),
+        "duration": data.get("duration"),
+        "state": data.get("state", ""),
+    }
+
+
 def get_failed_tasks(dag_id: str, run_id: str) -> list[dict]:
     """
     Return all failed task instances for a specific DAG run.
