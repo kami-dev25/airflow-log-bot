@@ -496,6 +496,29 @@ def extract_error_lines(log_lines: list[dict]) -> list[dict]:
 # Helpers
 # ---------------------------------------------------------------------------
 
+def get_running_runs() -> list[dict]:
+    """
+    Return all currently-running DAG runs across every DAG.
+
+    Makes one API call per DAG and collects runs with state='running'.
+    Returns: [{dag_id, run_id, start_date}]
+    """
+    result = []
+    for dag_id in get_all_dag_ids():
+        data = _get(
+            f"/dags/{dag_id}/dagRuns",
+            params={"limit": 10, "state": "running", "order_by": "-start_date"},
+        )
+        for r in data.get("dag_runs", []):
+            run_id_key = "dag_run_id" if "dag_run_id" in r else "run_id"
+            result.append({
+                "dag_id": dag_id,
+                "run_id": r[run_id_key],
+                "start_date": r.get("start_date"),
+            })
+    return result
+
+
 def _parse_ts(iso: str) -> float:
     """Convert an ISO-8601 string (with or without timezone) to a Unix timestamp."""
     iso = iso.replace("Z", "+00:00")

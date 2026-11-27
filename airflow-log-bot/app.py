@@ -43,7 +43,7 @@ if "dag_list_filter" not in st.session_state:
 
 @st.cache_data(ttl=60)
 def load_dags():
-    """Load full DAG objects from Airflow (cached 60 s)."""
+    """Load all DAGs from Airflow (cached 60 s)."""
     return ac.get_all_dags(force_refresh=True)
 
 
@@ -90,6 +90,7 @@ with st.sidebar:
             if st.button(q, key=f"quick_{q}", use_container_width=True):
                 st.session_state["pending_question"] = q
                 st.rerun()
+
     else:
         st.caption("No DAG selected — name one in your question, or pick one below.")
 
@@ -145,7 +146,8 @@ with st.sidebar:
             start = page * page_size
             page_dags = filtered[start: start + page_size]
 
-            st.caption(f"{len(filtered)} DAG(s)" + (f", page {page+1}/{total_pages}" if total_pages > 1 else ""))
+            if total_pages > 1:
+                st.caption(f"Page {page+1}/{total_pages}")
 
             for d in page_dags:
                 dag_id = d["dag_id"]
@@ -181,20 +183,28 @@ with st.sidebar:
                 bot._dag_id_cache.clear()
                 st.rerun()
 
-    # ── General questions (no DAG selection needed) ────────────────────────
+    # ── Example questions ──────────────────────────────────────────────────
     st.divider()
-    st.header("General questions")
+    st.header("Example questions")
 
-    general_questions = [
+    dag_placeholder = st.session_state.selected_dag or "bot_test_python_error"
+
+    examples = [
         "Which DAGs failed today?",
         "Which DAGs failed in the last 3 hours?",
+        f"Has {dag_placeholder} failed today?",
+        f"When did {dag_placeholder} last fail?",
+        f"How many times did {dag_placeholder} fail this week?",
+        f"What is the status of {dag_placeholder}?",
+        f"Which task failed in {dag_placeholder}?",
+        f"What was the error in {dag_placeholder}?",
         "Which DAG fails most often?",
         "Slowest DAGs this week",
         "Give me a report for today",
     ]
-    for q in general_questions:
-        if st.button(q, key=f"gen_{q}", use_container_width=True):
-            st.session_state["pending_question"] = q
+    for example in examples:
+        if st.button(example, key=f"ex_{example}", use_container_width=True):
+            st.session_state["pending_question"] = example
             st.rerun()
 
     st.divider()

@@ -5,7 +5,7 @@
 #   1. Creates a Python virtual environment (.venv) if it doesn't exist
 #   2. Installs pinned requirements
 #   3. Runs the configuration check (config, LOG_DIR, Airflow API)
-#   4. Starts the Streamlit app
+#   4. Starts the FastAPI / uvicorn web server
 #
 # Usage:
 #   chmod +x run.sh
@@ -20,7 +20,9 @@ cd "$SCRIPT_DIR"
 VENV=".venv"
 PYTHON="${VENV}/bin/python"
 PIP="${VENV}/bin/pip"
-STREAMLIT="${VENV}/bin/streamlit"
+UVICORN="${VENV}/bin/uvicorn"
+
+PORT="${WEB_PORT:-8501}"
 
 # --- Virtual environment ---
 if [ ! -f "${PYTHON}" ]; then
@@ -42,6 +44,6 @@ if [[ "$1" != "--no-check" ]]; then
     }
 fi
 
-# --- Start app ---
-echo "Starting Airflow Log Bot..."
-"${STREAMLIT}" run app.py --server.headless true
+# --- Start server ---
+echo "Starting Airflow Log Bot on http://localhost:${PORT} ..."
+"${UVICORN}" server:app --host 0.0.0.0 --port "${PORT}"

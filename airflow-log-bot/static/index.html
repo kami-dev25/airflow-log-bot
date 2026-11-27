@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Airflow Log Bot</title>
+<style>
+/* ── Reset & tokens ──────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:         #0f1117;
+  --bg2:        #161920;
+  --bg3:        #1e2130;
+  --border:     #2a2d3e;
+  --text:       #e1e2e8;
+  --muted:      #7c8599;
+  --accent:     #f4844f;
+  --accent2:    #e06c3a;
+  --success:    #4caf78;
+  --danger:     #e05c5c;
+  --code-bg:    #1a1d2e;
+  --code-text:  #88c0d0;
+  --popup-bg:   #1b1e2d;
+  --popup-hl:   #272b3f;
+  --sidebar-w:  280px;
+  --header-h:   52px;
+  --radius:     8px;
+  --font-mono:  "SF Mono", "Fira Code", "Consolas", monospace;
+  --transition: 150ms ease;
+}
+
+html, body { height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; font-size: 14px; line-height: 1.5; }
+
+/* ── Layout ──────────────────────────────────────────────────────────── */
+.app { display: flex; height: 100vh; overflow: hidden; }
+
+/* Sidebar */
+.sidebar {
+  width: var(--sidebar-w);
+  min-width: var(--sidebar-w);
+  background: var(--bg2);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sidebar-header {
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+.sidebar-scroll { flex: 1; overflow-y: auto; padding: 10px 12px; }
+.sidebar-scroll::-webkit-scrollbar { width: 4px; }
+.sidebar-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+/* DAG focus section */
+.dag-badge {
+  display: flex; align-items: center; justify-content: space-between;
+  background: var(--bg3); border: 1px solid var(--accent);
+  border-radius: var(--radius); padding: 7px 10px; margin-bottom: 8px;
+  font-family: var(--font-mono); font-size: 12px; color: var(--accent);
+}
+.dag-badge button {
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  font-size: 15px; line-height: 1; padding: 0 2px;
+  transition: color var(--transition);
+}
+.dag-badge button:hover { color: var(--danger); }
+.dag-hint { color: var(--muted); font-size: 12px; padding: 4px 2px 8px; }
+
+/* Search + list */
+.search-input {
+  width: 100%; background: var(--bg3); border: 1px solid var(--border);
+  border-radius: var(--radius); color: var(--text); padding: 7px 10px;
+  font-size: 13px; outline: none; transition: border-color var(--transition);
+  margin-bottom: 6px;
+}
+.search-input:focus { border-color: var(--accent); }
+
+.dag-list { list-style: none; }
+.dag-list li {
+  padding: 5px 8px; border-radius: 5px; cursor: pointer;
+  font-family: var(--font-mono); font-size: 12px; color: var(--text);
+  transition: background var(--transition);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dag-list li:hover { background: var(--bg3); }
+.dag-list li.selected { background: var(--bg3); color: var(--accent); }
+.dag-list li.paused { opacity: .55; font-style: italic; }
+
+.dag-pagination {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 2px; margin-top: 4px;
+}
+.dag-pagination button {
+  background: none; border: 1px solid var(--border); color: var(--muted);
+  border-radius: 4px; padding: 2px 8px; cursor: pointer; font-size: 12px;
+  transition: background var(--transition);
+}
+.dag-pagination button:hover:not(:disabled) { background: var(--bg3); color: var(--text); }
+.dag-pagination button:disabled { opacity: .35; cursor: default; }
+.dag-pagination span { color: var(--muted); font-size: 11px; }
+
+.refresh-btn {
+  width: 100%; margin-top: 6px; padding: 6px; background: var(--bg3);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--muted); cursor: pointer; font-size: 12px;
+  transition: background var(--transition), color var(--transition);
+}
+.refresh-btn:hover { background: var(--border); color: var(--text); }
+
+.section-divider { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+
+/* Examples */
+.examples-group h4 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 10px 0 5px; }
+.example-btn {
+  display: block; width: 100%; text-align: left; padding: 5px 8px;
+  background: none; border: none; color: var(--text); cursor: pointer;
+  font-size: 12px; border-radius: 5px; transition: background var(--transition);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.example-btn:hover { background: var(--bg3); }
+.example-btn.dag-example { color: var(--muted); }
+.example-btn.dag-example.has-dag { color: var(--text); }
+
+/* Main chat */
+.chat { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+.chat-header {
+  height: var(--header-h); flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--bg);
+}
+.chat-header h1 { font-size: 16px; font-weight: 600; }
+.chat-header .header-dag {
+  font-family: var(--font-mono); font-size: 12px; color: var(--accent);
+  background: var(--bg3); border: 1px solid var(--accent); border-radius: 5px;
+  padding: 3px 8px;
+}
+
+.chat-messages {
+  flex: 1; overflow-y: auto; padding: 16px 20px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.chat-messages::-webkit-scrollbar { width: 5px; }
+.chat-messages::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+.msg { max-width: 100%; border-radius: var(--radius); padding: 12px 16px; }
+.msg-user { background: var(--bg3); align-self: flex-end; max-width: 72%; }
+.msg-assistant { background: var(--bg2); border: 1px solid var(--border); align-self: stretch; }
+.msg .role-label { font-size: 11px; color: var(--muted); margin-bottom: 5px; letter-spacing: .04em; }
+.msg-user .role-label { text-align: right; }
+
+/* Markdown rendering inside messages */
+.msg-content h1, .msg-content h2, .msg-content h3, .msg-content h4 {
+  margin: 10px 0 5px; font-weight: 600;
+}
+.msg-content h3 { font-size: 14px; color: var(--accent); }
+.msg-content h4 { font-size: 13px; }
+.msg-content p { margin: 5px 0; }
+.msg-content ul, .msg-content ol { margin: 5px 0 5px 18px; }
+.msg-content li { margin: 2px 0; }
+.msg-content code {
+  font-family: var(--font-mono); font-size: 12px; color: var(--code-text);
+  background: var(--code-bg); padding: 1px 5px; border-radius: 4px;
+}
+.msg-content pre {
+  background: var(--code-bg); border-radius: 6px; padding: 10px 12px;
+  overflow-x: auto; margin: 8px 0;
+}
+.msg-content pre code { background: none; padding: 0; color: var(--code-text); }
+.msg-content strong { font-weight: 600; color: #c8cad6; }
+.msg-content em { color: var(--muted); font-style: italic; }
+.msg-content hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+.msg-content table {
+  border-collapse: collapse; width: 100%; margin: 8px 0;
+  font-size: 13px; overflow: hidden; border-radius: 6px;
+}
+.msg-content th {
+  background: var(--bg3); color: var(--muted); text-align: left;
+  padding: 6px 10px; font-weight: 600; font-size: 11px; letter-spacing: .04em;
+  border-bottom: 1px solid var(--border);
+}
+.msg-content td { padding: 5px 10px; border-bottom: 1px solid var(--border); }
+.msg-content tr:last-child td { border-bottom: none; }
+.msg-content tr:hover td { background: var(--bg3); }
+
+/* Thinking indicator */
+.thinking { display: flex; gap: 5px; align-items: center; padding: 4px 0; }
+.thinking span {
+  width: 7px; height: 7px; background: var(--muted); border-radius: 50%;
+  animation: pulse 1.2s infinite ease-in-out;
+}
+.thinking span:nth-child(2) { animation-delay: .2s; }
+.thinking span:nth-child(3) { animation-delay: .4s; }
+@keyframes pulse { 0%, 80%, 100% { opacity: .2; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+
+/* Chat input */
+.chat-input-wrapper { flex-shrink: 0; border-top: 1px solid var(--border); padding: 12px 20px; position: relative; }
+
+/* Slash popup */
+.slash-popup {
+  position: absolute; bottom: calc(100% + 4px); left: 20px; right: 20px;
+  background: var(--popup-bg); border: 1px solid var(--border);
+  border-radius: var(--radius); overflow: hidden; z-index: 100;
+  box-shadow: 0 -4px 24px rgba(0,0,0,.5);
+  max-height: 320px; overflow-y: auto;
+}
+.slash-popup::-webkit-scrollbar { width: 4px; }
+.slash-popup::-webkit-scrollbar-thumb { background: var(--border); }
+.slash-popup.hidden { display: none; }
+.popup-section-label {
+  font-size: 10px; color: var(--muted); text-transform: uppercase;
+  letter-spacing: .07em; padding: 8px 12px 4px;
+  border-bottom: 1px solid var(--border); position: sticky; top: 0;
+  background: var(--popup-bg);
+}
+.popup-section-label.dag-section { color: var(--accent); }
+.popup-item {
+  display: flex; align-items: baseline; gap: 10px; padding: 7px 12px;
+  cursor: pointer; transition: background var(--transition);
+}
+.popup-item:hover, .popup-item.active { background: var(--popup-hl); }
+.popup-item.disabled { opacity: .4; cursor: default; pointer-events: none; }
+.popup-item .cmd { font-family: var(--font-mono); font-size: 13px; color: var(--accent); min-width: 110px; }
+.popup-item .hint { font-size: 11px; color: var(--muted); flex-shrink: 0; }
+.popup-item .desc { font-size: 12px; color: var(--text); }
+
+/* Input row */
+.chat-input-row { display: flex; gap: 8px; align-items: flex-end; }
+textarea#chat-input {
+  flex: 1; resize: none; background: var(--bg3); border: 1px solid var(--border);
+  border-radius: var(--radius); color: var(--text); padding: 10px 12px;
+  font-size: 14px; font-family: inherit; line-height: 1.4; outline: none;
+  min-height: 42px; max-height: 160px; overflow-y: auto;
+  transition: border-color var(--transition);
+}
+textarea#chat-input:focus { border-color: var(--accent); }
+textarea#chat-input::placeholder { color: var(--muted); }
+
+#send-btn {
+  padding: 10px 18px; background: var(--accent); color: #fff; border: none;
+  border-radius: var(--radius); cursor: pointer; font-size: 14px; font-weight: 600;
+  transition: background var(--transition); flex-shrink: 0; height: 42px;
+}
+#send-btn:hover { background: var(--accent2); }
+#send-btn:disabled { opacity: .5; cursor: default; }
+
+/* Responsive */
+@media (max-width: 680px) {
+  .sidebar { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+
+<!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+<aside class="sidebar">
+  <div class="sidebar-header">DAG Focus</div>
+  <div class="sidebar-scroll">
+
+    <!-- Selected badge -->
+    <div id="dag-badge-area"></div>
+
+    <!-- Search -->
+    <input id="dag-search" class="search-input" type="text" placeholder="Search DAGs…" autocomplete="off">
+
+    <!-- DAG list -->
+    <ul id="dag-list" class="dag-list"></ul>
+    <div id="dag-pagination" class="dag-pagination" style="display:none"></div>
+    <button class="refresh-btn" id="refresh-btn">↻ Refresh DAG list</button>
+
+    <hr class="section-divider">
+
+    <!-- Examples -->
+    <div class="examples-group">
+      <h4>All DAGs</h4>
+      <div id="examples-general"></div>
+    </div>
+    <div class="examples-group">
+      <h4>Selected DAG</h4>
+      <div id="examples-dag"></div>
+    </div>
+
+  </div><!-- /sidebar-scroll -->
+</aside>
+
+<!-- ── Main chat ───────────────────────────────────────────────────── -->
+<main class="chat">
+  <header class="chat-header">
+    <h1>✈️ Airflow Log Bot</h1>
+    <span id="header-dag" style="display:none" class="header-dag"></span>
+  </header>
+
+  <div class="chat-messages" id="chat-messages"></div>
+
+  <div class="chat-input-wrapper">
+    <!-- Slash popup -->
+    <div id="slash-popup" class="slash-popup hidden"></div>
+
+    <div class="chat-input-row">
+      <textarea id="chat-input" placeholder="Ask something… (type / for commands)" rows="1"></textarea>
+      <button id="send-btn">Send</button>
+    </div>
+  </div>
+</main>
+
+</div><!-- /app -->
+
+<script>
+"use strict";
+
+// ── State ───────────────────────────────────────────────────────────────
+let selectedDag = null;
+let allDags = [];
+let dagPage = 0;
+const PAGE_SIZE = 15;
+let commands = { general: [], dag: [] };
+let popupItems = [];
+let popupIndex = -1;
+
+// ── DOM refs ────────────────────────────────────────────────────────────
+const chatMessages = document.getElementById('chat-messages');
+const chatInput    = document.getElementById('chat-input');
+const sendBtn      = document.getElementById('send-btn');
+const slashPopup   = document.getElementById('slash-popup');
+const dagList      = document.getElementById('dag-list');
+const dagPagination= document.getElementById('dag-pagination');
+const dagSearch    = document.getElementById('dag-search');
+const refreshBtn   = document.getElementById('refresh-btn');
+const dagBadgeArea = document.getElementById('dag-badge-area');
+const headerDag    = document.getElementById('header-dag');
+const examplesGen  = document.getElementById('examples-general');
+const examplesDag  = document.getElementById('examples-dag');
+
+// ── Markdown renderer ───────────────────────────────────────────────────
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function renderInline(text) {
+  const codes = [];
+  // Protect code spans
+  text = text.replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${escHtml(c)}</code>`); return `\x00${codes.length-1}\x00`; });
+  // Escape HTML on the rest
+  text = escHtml(text);
+  // Bold **…** (before italic so **x** isn't eaten by *)
+  text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  // Italic _…_ (single word or phrase, not in code)
+  text = text.replace(/_([^_\n]+)_/g, '<em>$1</em>');
+  // Restore codes
+  text = text.replace(/\x00(\d+)\x00/g, (_, i) => codes[parseInt(i)]);
+  return text;
+}
+
+function renderTable(lines) {
+  const parseRow = l => l.split('|').filter((_, i, a) => i > 0 && i < a.length - 1).map(c => c.trim());
+  const header = parseRow(lines[0]);
+  const rows   = lines.slice(2).map(parseRow);
+  const th = header.map(h => `<th>${renderInline(h)}</th>`).join('');
+  const trs = rows.map(r => `<tr>${r.map(c => `<td>${renderInline(c)}</td>`).join('')}</tr>`).join('');
+  return `<table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`;
+}
+
+function renderMarkdown(text) {
+  if (!text) return '';
+  const lines = text.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    // Fenced code block
+    if (line.startsWith('```')) {
+      const lang = escHtml(line.slice(3).trim());
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith('```')) {
+        codeLines.push(escHtml(lines[i]));
+        i++;
+      }
+      out.push(`<pre><code class="lang-${lang}">${codeLines.join('\n')}</code></pre>`);
+      i++; continue;
+    }
+    // Table
+    if (line.startsWith('|') && i+1 < lines.length && /^\|[-: |]+\|/.test(lines[i+1])) {
+      const tbl = [];
+      while (i < lines.length && lines[i].startsWith('|')) { tbl.push(lines[i]); i++; }
+      out.push(renderTable(tbl)); continue;
+    }
+    // Headers
+    const hm = line.match(/^(#{1,6})\s+(.+)/);
+    if (hm) { out.push(`<h${hm[1].length}>${renderInline(hm[2])}</h${hm[1].length}>`); i++; continue; }
+    // HR
+    if (/^---+$/.test(line.trim())) { out.push('<hr>'); i++; continue; }
+    // Unordered list
+    if (/^[-*] /.test(line)) {
+      const items = [];
+      while (i < lines.length && /^[-*] /.test(lines[i])) {
+        items.push(`<li>${renderInline(lines[i].replace(/^[-*] /,''))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join('')}</ul>`); continue;
+    }
+    // Ordered list
+    if (/^\d+\. /.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\d+\. /.test(lines[i])) {
+        items.push(`<li>${renderInline(lines[i].replace(/^\d+\. /,''))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join('')}</ol>`); continue;
+    }
+    // Empty line → spacing
+    if (!line.trim()) { i++; continue; }
+    // Paragraph
+    out.push(`<p>${renderInline(line)}</p>`);
+    i++;
+  }
+  return out.join('\n');
+}
+
+// ── Chat ────────────────────────────────────────────────────────────────
+function appendMessage(role, content) {
+  const div = document.createElement('div');
+  div.className = `msg msg-${role}`;
+  const label = document.createElement('div');
+  label.className = 'role-label';
+  label.textContent = role === 'user' ? 'You' : 'Bot';
+  const body = document.createElement('div');
+  body.className = 'msg-content';
+  if (role === 'assistant') {
+    body.innerHTML = renderMarkdown(content);
+  } else {
+    body.textContent = content;
+  }
+  div.appendChild(label);
+  div.appendChild(body);
+  chatMessages.appendChild(div);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  return div;
+}
+
+function appendThinking() {
+  const div = document.createElement('div');
+  div.className = 'msg msg-assistant';
+  div.innerHTML = '<div class="role-label">Bot</div><div class="thinking"><span></span><span></span><span></span></div>';
+  chatMessages.appendChild(div);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  return div;
+}
+
+async function sendMessage(text) {
+  if (!text.trim()) return;
+  appendMessage('user', text);
+  chatInput.value = '';
+  autoResizeInput();
+  sendBtn.disabled = true;
+  const thinking = appendThinking();
+  try {
+    const res = await fetch('/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: text, selected_dag: selectedDag }),
+    });
+    const data = await res.json();
+    thinking.remove();
+    appendMessage('assistant', data.answer || '(no response)');
+  } catch (e) {
+    thinking.remove();
+    appendMessage('assistant', `⚠️ Could not reach the server: ${e.message}`);
+  }
+  sendBtn.disabled = false;
+  chatInput.focus();
+}
+
+// ── DAG selection ───────────────────────────────────────────────────────
+function selectDag(dagId) {
+  selectedDag = dagId;
+  renderDagBadge();
+  renderDagList();
+  renderExamples();
+  headerDag.textContent = `🎯 ${dagId}`;
+  headerDag.style.display = '';
+}
+
+function clearDag() {
+  selectedDag = null;
+  renderDagBadge();
+  renderDagList();
+  renderExamples();
+  headerDag.style.display = 'none';
+}
+
+function renderDagBadge() {
+  if (selectedDag) {
+    dagBadgeArea.innerHTML = `
+      <div class="dag-badge">
+        <span>🎯 ${escHtml(selectedDag)}</span>
+        <button title="Clear selection" id="clear-dag-btn">✕</button>
+      </div>`;
+    document.getElementById('clear-dag-btn').addEventListener('click', clearDag);
+  } else {
+    dagBadgeArea.innerHTML = `<div class="dag-hint">No DAG selected — name one in your question, or pick one below.</div>`;
+  }
+}
+
+// ── DAG list ────────────────────────────────────────────────────────────
+async function loadDags(query = '') {
+  try {
+    const url = query ? `/api/dags?q=${encodeURIComponent(query)}` : '/api/dags';
+    const res = await fetch(url);
+    const data = await res.json();
+    allDags = data.dags || [];
+    dagPage = 0;
+    renderDagList();
+  } catch (e) {
+    dagList.innerHTML = `<li style="color:var(--danger)">Could not load DAGs</li>`;
+  }
+}
+
+function renderDagList() {
+  const start = dagPage * PAGE_SIZE;
+  const page  = allDags.slice(start, start + PAGE_SIZE);
+  const total = Math.max(1, Math.ceil(allDags.length / PAGE_SIZE));
+
+  dagList.innerHTML = page.map(d => {
+    const sel = d.dag_id === selectedDag ? ' selected' : '';
+    const pau = d.is_paused ? ' paused' : '';
+    const pLabel = d.is_paused ? ' (paused)' : '';
+    return `<li class="${sel}${pau}" data-dag="${escHtml(d.dag_id)}" title="${escHtml(d.dag_id)}">${escHtml(d.dag_id)}${pLabel}</li>`;
+  }).join('');
+
+  dagList.querySelectorAll('li[data-dag]').forEach(li => {
+    li.addEventListener('click', () => {
+      const id = li.dataset.dag;
+      if (id === selectedDag) clearDag();
+      else selectDag(id);
+    });
+  });
+
+  if (total > 1) {
+    dagPagination.style.display = 'flex';
+    dagPagination.innerHTML = `
+      <button id="pg-prev" ${dagPage===0?'disabled':''}>◀</button>
+      <span>${dagPage+1} / ${total}</span>
+      <button id="pg-next" ${dagPage>=total-1?'disabled':''}>▶</button>`;
+    document.getElementById('pg-prev')?.addEventListener('click', () => { dagPage--; renderDagList(); });
+    document.getElementById('pg-next')?.addEventListener('click', () => { dagPage++; renderDagList(); });
+  } else {
+    dagPagination.style.display = 'none';
+  }
+}
+
+// ── Examples ────────────────────────────────────────────────────────────
+async function loadCommands() {
+  try {
+    const res = await fetch('/api/commands');
+    commands = await res.json();
+    renderExamples();
+  } catch (_) {}
+}
+
+function renderExamples() {
+  const hasDag = !!selectedDag;
+  examplesGen.innerHTML = (commands.general || []).flatMap(c => c.examples).map(ex =>
+    `<button class="example-btn" data-q="${escHtml(ex)}">${escHtml(ex)}</button>`
+  ).join('');
+  examplesDag.innerHTML = (commands.dag || []).flatMap(c => c.examples).map(ex => {
+    const q = hasDag ? ex.replace(/this DAG/gi, selectedDag).replace(/this one/gi, selectedDag) : ex;
+    const cls = hasDag ? 'example-btn dag-example has-dag' : 'example-btn dag-example';
+    return `<button class="${cls}" data-q="${escHtml(q)}" ${hasDag?'':''}">${escHtml(q)}</button>`;
+  }).join('');
+
+  document.querySelectorAll('.example-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const q = btn.dataset.q;
+      chatInput.value = q;
+      autoResizeInput();
+      chatInput.focus();
+      sendMessage(q);
+    });
+  });
+}
+
+// ── Slash popup ─────────────────────────────────────────────────────────
+function buildPopupItems(filter) {
+  const f = filter.toLowerCase();
+  const items = [];
+
+  const addSection = (label, entries, isDag) => {
+    const matches = entries.filter(c => !f || c.slash.includes(f) || c.description.toLowerCase().includes(f));
+    if (!matches.length) return;
+    items.push({ type: 'label', text: label, isDag });
+    matches.forEach(c => items.push({ type: 'cmd', cmd: c.slash, hint: c.args_hint, desc: c.description, isDag }));
+  };
+
+  addSection('All DAGs', commands.general || [], false);
+
+  const dagLabel = selectedDag ? `Selected DAG: ${selectedDag}` : 'Selected DAG (none)';
+  addSection(dagLabel, commands.dag || [], true);
+
+  return items;
+}
+
+function renderPopup(filter) {
+  popupItems = buildPopupItems(filter);
+  if (!popupItems.some(i => i.type === 'cmd')) { hidePopup(); return; }
+
+  const html = popupItems.map((item, idx) => {
+    if (item.type === 'label') {
+      return `<div class="popup-section-label${item.isDag?' dag-section':''}">${escHtml(item.text)}</div>`;
+    }
+    const disabled = item.isDag && !selectedDag ? ' disabled' : '';
+    const active = idx === popupIndex ? ' active' : '';
+    return `<div class="popup-item${disabled}${active}" data-idx="${idx}" data-cmd="${escHtml(item.cmd)}">
+      <span class="cmd">${escHtml(item.cmd)}</span>
+      <span class="hint">${escHtml(item.hint)}</span>
+      <span class="desc">${escHtml(item.desc)}</span>
+    </div>`;
+  }).join('');
+
+  slashPopup.innerHTML = html;
+  slashPopup.classList.remove('hidden');
+
+  slashPopup.querySelectorAll('.popup-item:not(.disabled)').forEach(el => {
+    el.addEventListener('mousedown', e => {
+      e.preventDefault();
+      const cmd = el.dataset.cmd;
+      selectCommand(cmd);
+    });
+  });
+}
+
+function hidePopup() {
+  slashPopup.classList.add('hidden');
+  slashPopup.innerHTML = '';
+  popupItems = [];
+  popupIndex = -1;
+}
+
+function selectCommand(cmd) {
+  chatInput.value = cmd + ' ';
+  autoResizeInput();
+  hidePopup();
+  chatInput.focus();
+}
+
+function popupCmdItems() {
+  return popupItems
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => item.type === 'cmd' && !(item.isDag && !selectedDag));
+}
+
+// ── Input handling ───────────────────────────────────────────────────────
+function autoResizeInput() {
+  chatInput.style.height = 'auto';
+  chatInput.style.height = Math.min(chatInput.scrollHeight, 160) + 'px';
+}
+
+chatInput.addEventListener('input', () => {
+  autoResizeInput();
+  const val = chatInput.value;
+  if (val.startsWith('/') && !val.includes(' ')) {
+    const filter = val.slice(1);
+    popupIndex = -1;
+    renderPopup(filter);
+  } else {
+    hidePopup();
+  }
+});
+
+chatInput.addEventListener('keydown', e => {
+  // Handle popup navigation
+  if (!slashPopup.classList.contains('hidden')) {
+    const cmdItems = popupCmdItems();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const pos = cmdItems.findIndex(({ idx }) => idx === popupIndex);
+      const next = cmdItems[(pos + 1) % cmdItems.length];
+      if (next) { popupIndex = next.idx; renderPopup(chatInput.value.slice(1)); }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const pos = cmdItems.findIndex(({ idx }) => idx === popupIndex);
+      const prev = cmdItems[(pos - 1 + cmdItems.length) % cmdItems.length];
+      if (prev) { popupIndex = prev.idx; renderPopup(chatInput.value.slice(1)); }
+      return;
+    }
+    if (e.key === 'Tab' || (e.key === 'Enter' && popupIndex >= 0)) {
+      e.preventDefault();
+      const active = popupItems[popupIndex];
+      if (active && active.type === 'cmd') selectCommand(active.cmd);
+      return;
+    }
+    if (e.key === 'Escape') { hidePopup(); return; }
+  }
+  // Send on Enter without shift
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    const text = chatInput.value.trim();
+    if (text) sendMessage(text);
+  }
+});
+
+// Close popup when clicking outside
+document.addEventListener('mousedown', e => {
+  if (!chatInput.contains(e.target) && !slashPopup.contains(e.target)) hidePopup();
+});
+
+// ── Send button ──────────────────────────────────────────────────────────
+sendBtn.addEventListener('click', () => {
+  const text = chatInput.value.trim();
+  if (text) sendMessage(text);
+});
+
+// ── DAG search ───────────────────────────────────────────────────────────
+let searchTimer = null;
+dagSearch.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  const q = dagSearch.value.trim();
+  searchTimer = setTimeout(() => {
+    if (q) loadDags(q); else loadDags();
+  }, 250);
+});
+
+// ── Refresh ──────────────────────────────────────────────────────────────
+refreshBtn.addEventListener('click', async () => {
+  refreshBtn.textContent = '↻ Refreshing…';
+  refreshBtn.disabled = true;
+  await loadDags();
+  refreshBtn.textContent = '↻ Refresh DAG list';
+  refreshBtn.disabled = false;
+});
+
+// ── Welcome message ──────────────────────────────────────────────────────
+function showWelcome() {
+  const welcome = `I can answer questions about your Airflow DAGs in plain English.
+
+Type \`/\` to open the command menu, or click an example in the sidebar.
+
+**All DAGs (general)**
+- \`/today\` — which DAGs failed today?
+- \`/report\` — full report with duration stats
+- \`/running\` — what is running now?
+- \`/slowest\` — DAGs sorted slowest first
+
+**Selected DAG** (pick one from the sidebar)
+- \`/failed\` — has it failed today?
+- \`/status\` — latest run status
+- \`/error\` — what was the error?
+- \`/dag-report\` — full report for this DAG`;
+  appendMessage('assistant', welcome);
+}
+
+// ── Init ─────────────────────────────────────────────────────────────────
+(async () => {
+  renderDagBadge();
+  showWelcome();
+  await Promise.all([loadDags(), loadCommands()]);
+  chatInput.focus();
+})();
+</script>
+</body>
+</html>
